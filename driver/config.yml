@@ -1,0 +1,5 @@
+name: "Mitsubishi CN105 LAN"
+packageKey: "mitsubishi-cn105-lan"
+permissions:
+  lan: {}
+  discovery: {}

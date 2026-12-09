@@ -1,0 +1,32 @@
+name: mitsubishi-ac
+components:
+  - id: main
+    capabilities:
+      - id: switch
+        version: 1
+      - id: temperatureMeasurement
+        version: 1
+      - id: thermostatCoolingSetpoint
+        version: 1
+      - id: thermostatMode
+        version: 1
+      - id: airConditionerFanMode
+        version: 1
+      - id: publicwinter41658.mitsubishiVane
+        version: 1
+      - id: publicwinter41658.mitsubishiTile
+        version: 1
+    categories:
+      - name: Thermostat
+metadata:
+  vid: "7a7d711b-0687-3c00-8209-7b464edce8ad"
+  mnmn: SmartThingsCommunity
+preferences:
+  - name: ipAddress
+    title: "IP Fixo do ESP32"
+    description: "Ex: 192.168.1.150 (reserve o IP no DHCP do roteador)"
+    required: false
+    preferenceType: string
+    definition:
+      stringType: text
+      default: ""
