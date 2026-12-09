@@ -81,7 +81,7 @@ Por unidade evaporadora:
 
 | Componente | Especificação | Observações |
 | :--- | :--- | :--- |
-| **Microcontrolador** | Seeed Studio **XIAO ESP32-C6** | Antena cerâmica integrada, baixo consumo, alimentação `5 V` direto do CN105 |
+| **Microcontrolador** | Seeed Studio **XIAO ESP32-C6** |(https://s.click.aliexpress.com/e/_mKcrM2J) `5 V` direto do CN105 |
 | **Conversor lógico** | Bidirecional 4 canais `5 V <-> 3,3 V` (MOSFET BSS138) | **Obrigatório** — os sinais UART do CN105 trabalham em `5 V` |
 | **Conector CN105** | **JST PAP-05V-S** (passo `2,0 mm`, 5 vias) + chicote | Ou terminais fêmea crimpados compatíveis |
 | **Isolamento / Fixação** | Tubo termo-retrátil + abraçadeiras de nylon | Isolamento completo dentro da caixa seca da eletrônica |
