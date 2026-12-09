@@ -26,7 +26,7 @@ Integração **100% local (Wi-Fi/LAN)** entre condicionadores de ar **Mitsubishi
 +-----------------------+    CN105 (5V UART)    +--------------------+   HTTP/JSON LAN   +----------------------+
 |  Evaporadora Split    | <===================> |  Conversor 5V<->3V | <===============> |   SmartThings Hub    |
 |  Mitsubishi Electric  |   2400 bps (8E1)      |  + XIAO ESP32-C6   |  POST /cmd        |   Edge Driver (Lua)  |
-|  (Placa Principal)    |                       |  (v4.0.9-lan)      |  POST /subscribe  |   Porta push: 39555  |
+|  (Placa Principal)    |                       |  (v4.1.0-lan)      |  POST /subscribe  |   Porta push: 39555  |
 +-----------------------+                       +--------------------+  POST /event <--- +----------------------+
 ```
 
@@ -38,13 +38,14 @@ Integração **100% local (Wi-Fi/LAN)** entre condicionadores de ar **Mitsubishi
   * Velocidade da ventilação: `Auto`, `Baixa`, `Média`, `Alta`, `Turbo`
   * Aleta vertical (*vane*): `Auto`, posições `1–5` e `Swing`
   * Temperatura ambiente real lida do termistor interno da evaporadora (com histerese Schmitt `0,55 °C` e *throttle* de `60 s` para evitar spam na rede)
-* **Firmware autônomo e resiliente (`v4.0.9-lan`):**
+* **Firmware autônomo e resiliente (`v4.1.0-lan`):**
   * Driver CN105 nativo não-bloqueante (zero dependências externas).
   * Wi-Fi travado em `802.11b/g/n`, largura `20 MHz`, `15 dBm` e `WIFI_PS_NONE` para eliminar desconexões silenciosas ("link zumbi") comuns em roteadores Wi-Fi 6 / TWT.
   * Watchdog anti-zumbi em L7, backoff exponencial com *jitter*, failsafe de 15 min offline e *Hardware Task Watchdog* (`30 s`).
   * **Sincronização UART ↔ Rede:** o push HTTP aguarda o barramento CN105 ficar ocioso (`IDLE`/`DISCONNECTED` e `rxPos == 0`), evitando perda de frames seriais durante timeouts de rede.
   * **LED blackout operacional:** piscada rápida (`200 ms`) sem Wi-Fi, piscada lenta (`1 s`) sem CN105, aceso fixo nos primeiros `60 s` de operação estável para conferência visual e apagado automaticamente em regime normal (não vaza luz no quarto à noite).
-  * **Web OTA e Reboot remoto seguro:** atualização de firmware (`.bin`) e reinício via `POST /reboot` direto pelo navegador em `http://<IP>/update`.
+  * **Web OTA e Reboot remoto seguro:** atualização de firmware (`.bin`) e reinício via `POST /reboot` direto pelo navegador em `http://<IP>/update`, protegidos por login (`OTA_USER`/`OTA_PASS`).
+  * **API autenticada:** `/cmd` e `/subscribe` exigem o header `X-Api-Token` (segredo compartilhado com o Edge Driver).
 * **Edge Driver robusto (`driver/src/init.lua`):**
   * Servidor HTTP embarcado no Hub (porta preferencial `39555`, backlog `16` para até 5 unidades simultâneas).
   * Timeout de socket de `2,5 s` com 1 retry automático (`250 ms`), histerese de `3` falhas consecutivas de rede antes de marcar *Offline* e watchdog LAN leve (`30 s` em RAM, zero tráfego quando saudável).
@@ -61,7 +62,8 @@ Integração **100% local (Wi-Fi/LAN)** entre condicionadores de ar **Mitsubishi
 ├── README.md
 ├── firmware/
 │   └── Mitsubishi_CN105/
-│       └── Mitsubishi_CN105.ino       # Firmware único p/ ESP32-C6 (v4.0.9-lan)
+│       ├── Mitsubishi_CN105.ino       # Firmware único p/ ESP32-C6 (v4.1.0-lan)
+│       └── secrets.example.h          # Modelo de credenciais (copie para secrets.h)
 └── driver/
     ├── config.yml                     # Manifesto e permissões LAN/Discovery
     ├── profiles/
@@ -71,7 +73,7 @@ Integração **100% local (Wi-Fi/LAN)** entre condicionadores de ar **Mitsubishi
         └── init.lua                   # Driver LAN, servidor push e handlers SmartThings
 ```
 
-> **Segurança ao publicar forks:** o `.gitignore` bloqueia `build/` e `*.bin`. **Nunca** envie arquivos `.bin` compilados para repositórios públicos, pois o compilador grava seu SSID e senha Wi-Fi em texto puro dentro do binário.
+> **Segurança ao publicar forks:** o `.gitignore` bloqueia `build/`, `*.bin` e `secrets.h`. **Nunca** envie `secrets.h` nem arquivos `.bin` compilados para repositórios públicos, pois o compilador grava seu SSID e senha Wi-Fi em texto puro dentro do binário.
 
 ---
 
@@ -126,11 +128,15 @@ Olhando o conector **CN105** na placa eletrônica da evaporadora (Pino 1 marcado
 ### Etapa 2 — Configurar a Arduino IDE e Gravar o Firmware
 1. Instale a **Arduino IDE 2.x** e o pacote de placas **esp32 by Espressif Systems** (`v4.0.0+` / ESP-IDF 6.x).
    > *Nota de compatibilidade:* no ESP-IDF 6.x (`arduino-esp32 4.0.0+`), a constante de largura de banda é `WIFI_BW20` (já usada neste código). Caso utilize o core antigo `arduino-esp32 3.0.x/3.1.x` (ESP-IDF 5.x) e o compilador acuse erro em `WIFI_BW20`, substitua-a por `WIFI_BW_HT20` na função `setup()`.
-2. Abra `firmware/Mitsubishi_CN105/Mitsubishi_CN105.ino` e preencha suas credenciais na Seção 1:
+2. Em `firmware/Mitsubishi_CN105/`, copie `secrets.example.h` para `secrets.h` e preencha (o firmware não compila sem `OTA_PASS` e `API_TOKEN`):
    ```cpp
-   #define WIFI_SSID    "SEU_WIFI_24GHZ"
-   #define WIFI_PASS    "SUA_SENHA_WIFI"
+   #define WIFI_SSID  "SEU_WIFI_24GHZ"
+   #define WIFI_PASS  "SUA_SENHA_WIFI"
+   #define OTA_USER   "admin"
+   #define OTA_PASS   "uma-senha-forte"      // login de /update e /reboot
+   #define API_TOKEN  "um-token-aleatorio"   // mesmo valor no SmartThings (Etapa 4)
    ```
+   > Gere um token aleatório com `openssl rand -hex 16`. O `secrets.h` fica fora do git.
 3. Configure o menu **Tools (Ferramentas)** exatamente com estas opções:
    * **Board:** `XIAO_ESP32C6`
    * **USB CDC On Boot:** `Enabled` *(obrigatório — sem isso o firmware trava na diretiva `#error` para evitar conflito nos pinos `D6`/`D7`)*
@@ -140,7 +146,7 @@ Olhando o conector **CN105** na placa eletrônica da evaporadora (Pino 1 marcado
 5. Abra o **Serial Monitor (`115200 bps`)**:
    * Anote o hostname exclusivo (`mitsubishi-ac-XXXX`, derivado dos 2 últimos bytes do MAC) e o endereço MAC para fixar o IP no roteador.
    * Comandos disponíveis no CLI serial: `s` (status/telemetria) e `r` (reboot).
-6. Valide na bancada acessando `http://<IP_FIXO>/state` no navegador e confirmando `"fw":"4.0.9-lan"`.
+6. Valide na bancada acessando `http://<IP_FIXO>/state` no navegador e confirmando `"fw":"4.1.0-lan"`.
 7. Desconecte o USB-C, instale o módulo na evaporadora com o disjuntor desligado e religue a energia. Em até `15 s` o LED amarelo ficará aceso fixo (Wi-Fi + CN105 conectados) e apagará automaticamente após `60 s` (modo *blackout*).
 
 ### Etapa 3 — Empacotar e Instalar o Edge Driver no SmartThings Hub
@@ -164,27 +170,31 @@ Olhando o conector **CN105** na placa eletrônica da evaporadora (Pino 1 marcado
 ### Etapa 4 — Adicionar as Unidades no App SmartThings (e Alexa)
 1. No app **SmartThings**, toque em **`+` → Adicionar dispositivo → Procurar por perto**.
    * Cada busca cria uma nova unidade (`Ar Mitsubishi 1`, `2`, ..., até o limite `MAX_DEVICES = 5` em `discovery.lua`, editável se você tiver mais splits).
-2. Abra o card criado → **`⋮` → Configurações (Settings)** → insira o **IP Fixo do ESP32** (ex.: `192.168.1.150`) e salve. Em ~1–2 s o Hub executa `POST /subscribe` e sincroniza o estado real do ar-condicionado.
+2. Abra o card criado → **`⋮` → Configurações (Settings)** → insira o **IP Fixo do ESP32** (ex.: `192.168.1.150`) e o **Token da API** (o mesmo `API_TOKEN` do `secrets.h`) e salve. Em ~1–2 s o Hub executa `POST /subscribe` e sincroniza o estado real do ar-condicionado.
 3. Toque em **`⋮` → Editar** para renomear, definir o cômodo e selecionar o ícone de **Ar-condicionado**.
 4. *(Opcional)* Para controle por voz na Alexa, diga: *"Alexa, descobrir dispositivos"*.
 
 ### Etapa 5 — Atualizações Futuras via Web OTA (Sem Abrir a Evaporadora)
+> **Atualizando de `4.0.x` para `4.1.0`:** primeiro atualize o Edge Driver (Etapa 3, item 3) e preencha o **Token da API** em cada card; só então envie o firmware novo. Até o token coincidir nos dois lados, os comandos retornam `401`.
+
 1. Na Arduino IDE, execute **Sketch → Export Compiled Binary** (`Ctrl + Alt + S`).
 2. Abra a pasta do sketch (`Ctrl + K`) → `build/esp32.esp32.XIAO_ESP32C6/` e localize **apenas** o arquivo `Mitsubishi_CN105.ino.bin` *(ignore `.bootloader.bin`, `.partitions.bin` e `.merged.bin`)*.
-3. Acesse `http://<IP_FIXO>/update`, envie o `.ino.bin` (ou use via terminal: `curl.exe -v -H "Expect:" -F "fw=@Mitsubishi_CN105.ino.bin" http://<IP_FIXO>/update`).
+3. Acesse `http://<IP_FIXO>/update`, faça login com `OTA_USER`/`OTA_PASS` e envie o `.ino.bin` (ou use via terminal: `curl.exe -v -u admin:<OTA_PASS> -H "Expect:" -F "fw=@Mitsubishi_CN105.ino.bin" http://<IP_FIXO>/update`).
 4. Aguarde ~5 s, confirme a nova versão em `http://<IP_FIXO>/state` e **feche as abas do navegador** para não manter conexões especulativas ocupando o servidor HTTP do ESP32.
 
 ---
 
 ## 6. API HTTP Local, OTA e Diagnóstico (`/state`)
 
-| Endpoint | Método | Função |
-| :--- | :---: | :--- |
-| `/state` | `GET` | Retorna JSON completo do estado do AC e telemetria do ESP32 |
-| `/cmd` | `POST` / `GET` | Envia comandos: `?power=ON&mode=COOL&temp=23&fan=1&vane=SWING` |
-| `/subscribe` | `POST` / `GET` | Registra callback do Hub na NVS: `?ip=192.168.1.10&port=39555` |
-| `/update` | `GET` / `POST` | Página Web OTA (`.bin`) + botão de reboot remoto |
-| `/reboot` | `POST` | Reinício remoto seguro (recusa com `409` durante OTA) |
+| Endpoint | Método | Autenticação | Função |
+| :--- | :---: | :---: | :--- |
+| `/state` | `GET` | — | Retorna JSON completo do estado do AC e telemetria do ESP32 |
+| `/cmd` | `POST` | `X-Api-Token` | Envia comandos: `?power=ON&mode=COOL&temp=23&fan=1&vane=SWING` |
+| `/subscribe` | `POST` | `X-Api-Token` | Registra callback do Hub na NVS: `?ip=192.168.1.10&port=39555` |
+| `/update` | `GET` / `POST` | `OTA_USER`/`OTA_PASS` | Página Web OTA (`.bin`) + botão de reboot remoto |
+| `/reboot` | `POST` | `OTA_USER`/`OTA_PASS` | Reinício remoto seguro (recusa com `409` durante OTA) |
+
+Teste manual de comando: `curl -X POST -H "X-Api-Token: <API_TOKEN>" "http://<IP_FIXO>/cmd?power=ON&temp=23"`. Token ausente ou errado retorna `401`.
 
 ### Exemplo de resposta `GET /state` e interpretação dos campos
 ```json
@@ -210,7 +220,7 @@ Olhando o conector **CN105** na placa eletrônica da evaporadora (Pino 1 marcado
   "heap": 320000,
   "cto": 2,
   "crc": 0,
-  "fw": "4.0.9-lan"
+  "fw": "4.1.0-lan"
 }
 ```
 
@@ -232,6 +242,7 @@ Olhando o conector **CN105** na placa eletrônica da evaporadora (Pino 1 marcado
 | `"rst": 9` recorrente em uma unidade | Queda momentânea no rail `5 V` do CN105 durante pico TX Wi-Fi | Solde capacitor eletrolítico `470–1000 µF / 16 V` entre `5V` e `GND` próximo ao XIAO |
 | `"crc"` aumentando continuamente | Interferência eletromagnética (EMI) no cabo serial | Afaste o chicote CN105 dos cabos `220 V` e do módulo inversor |
 | `"pfail"` alto com `"perr": -1` | Perda de pacote 2,4 GHz ou Hub SmartThings no Wi-Fi | Plugue o Hub no cabo Ethernet; fixe 2,4 GHz em `20 MHz`, canal `1/6/11` e `WPA2-PSK` |
+| Comandos do app não funcionam e o logcat mostra `code=401` | `Token da API` no SmartThings diferente do `API_TOKEN` gravado no firmware | Copie o mesmo valor nos dois lados (Configurações do card e `secrets.h`) |
 | App não encontra ou demora para responder | Aba do Chrome deixada aberta em `/state` ou IP mudou no DHCP | Feche abas abertas do ESP32 no navegador e fixe o IP do ESP32 e do Hub no roteador |
 | Acompanhar logs em tempo real do Hub | Diagnóstico avançado do Edge Driver | Execute `smartthings edge:drivers:logcat --hub-address=<IP_DO_HUB>` |
 

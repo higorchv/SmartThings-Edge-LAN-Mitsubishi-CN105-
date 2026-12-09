@@ -3,6 +3,8 @@ local capabilities = require "st.capabilities"
 local cosock       = require "cosock"
 local socket       = require "cosock.socket"
 local http         = cosock.asyncify "socket.http"
+-- socket.http sobrescreve o settimeout() do socket com http.TIMEOUT (padrao 60 s) antes do connect
+http.TIMEOUT = 2.5
 local ltn12        = require "ltn12"
 local json         = require "st.json"
 local log          = require "log"
@@ -128,21 +130,19 @@ local function get_hub_ip(driver)
   return nil
 end
 
-local function create_timeout_socket()
-  local sock = socket.tcp()
-  sock:settimeout(2.5)
-  return sock
+local function get_api_token(device)
+  return trim(device.preferences and device.preferences.apiToken)
 end
 
-local function http_request(method, url)
+local function http_request(method, url, token)
   local resp = {}
   local call_ok, ok, code = pcall(http.request, {
     url = url,
     method = method,
-    create = create_timeout_socket,
     headers = {
       ["Content-Length"] = "0",
       ["Connection"] = "close",
+      ["X-Api-Token"] = token,
     },
     sink = ltn12.sink.table(resp),
   })
@@ -303,7 +303,7 @@ local function subscribe_and_sync(driver, device)
 
   if hub_ip and hub_port then
     local sub_url = string.format("http://%s/subscribe?ip=%s&port=%d", ip, hub_ip, hub_port)
-    body, code = http_request("POST", sub_url)
+    body, code = http_request("POST", sub_url, get_api_token(device))
     sub_ok = (body ~= nil)
   else
     body, code = http_request("GET", string.format("http://%s/state", ip))
@@ -327,12 +327,16 @@ local function send_cmd(device, query)
 
   device:set_field("last_cmd_ts", os.time())
   local url = string.format("http://%s/cmd?%s", ip, query)
-  local resp, code = http_request("POST", url)
+  local token = get_api_token(device)
+  local resp, code = http_request("POST", url, token)
 
   -- 1 retry automatico em falha de rede/timeout ou 5xx (nao repete em 4xx)
   if not resp and (type(code) ~= "number" or code >= 500) then
     socket.sleep(0.25)
-    resp, code = http_request("POST", url)
+    resp, code = http_request("POST", url, token)
+  end
+  if code == 401 then
+    log.warn("ESP32 recusou o comando (401): confira o Token da API nas Preferencias e no secrets.h.")
   end
 
   device:set_field("last_cmd_ts", os.time())
@@ -347,6 +351,20 @@ local function send_cmd(device, query)
 
   mark_online(device)
   return true
+end
+
+-- receive("*l") nao tem limite: uma linha gigante sem \n esgotaria a memoria do driver.
+-- Leitura byte a byte e simples e barata aqui: o LuaSocket bufferiza o recv e as requisicoes do ESP32 tem ~200 B
+local MAX_LINE = 512
+local function read_line(client)
+  local buf = {}
+  for _ = 1, MAX_LINE do
+    local c = client:receive(1)
+    if not c then return nil end
+    if c == "\n" then return (table.concat(buf):gsub("\r$", "")) end
+    buf[#buf + 1] = c
+  end
+  return nil
 end
 
 -- Servidor HTTP local no Hub (porta preferencial 39555; backlog 16 p/ ate 5 unidades simultaneas)
@@ -377,16 +395,14 @@ local function start_push_server(driver)
               peer_ip = peer_ip:gsub("^::[fF][fF][fF][fF]:", "")
             end
 
-            req_line = client:receive("*l")
+            req_line = read_line(client)
             if not req_line then return end
 
             local content_len = 0
             local hdr_count = 0
             while hdr_count < 32 do
-              local hdr = client:receive("*l")
-              if not hdr then break end
-              hdr = hdr:gsub("\r$", "")
-              if hdr == "" then break end
+              local hdr = read_line(client)
+              if not hdr or hdr == "" then break end
               hdr_count = hdr_count + 1
               local cl = hdr:lower():match("^content%-length:%s*(%d+)")
               if cl then content_len = tonumber(cl) or 0 end
@@ -402,11 +418,11 @@ local function start_push_server(driver)
           end)
           pcall(function() client:close() end)
 
-          if req_line and req_line:find("/event", 1, true) and body and body ~= "" then
+          if req_line and req_line:find("^POST /event[ ?]") and body and body ~= "" then
             pcall(function()
-              local devs = driver:get_devices()
+              -- Aceita apenas o IP cadastrado: sem fallback, qualquer host da LAN forjaria o estado
               local matched = false
-              for _, dev in ipairs(devs) do
+              for _, dev in ipairs(driver:get_devices()) do
                 if peer_ip and get_esp_ip(dev) == peer_ip then
                   dev:set_field("hub_subscribed", true)
                   apply_state_json(dev, body)
@@ -414,12 +430,7 @@ local function start_push_server(driver)
                 end
               end
               if not matched then
-                if #devs == 1 then
-                  devs[1]:set_field("hub_subscribed", true)
-                  apply_state_json(devs[1], body)
-                else
-                  log.warn("Push /event ignorado de IP nao cadastrado: " .. tostring(peer_ip))
-                end
+                log.warn("Push /event ignorado de IP nao cadastrado: " .. tostring(peer_ip))
               end
             end)
           end
@@ -588,12 +599,12 @@ local function device_init(driver, device)
 end
 
 local function device_info_changed(driver, device, _event, args)
-  local old_ip = trim(args and args.old_st_store and args.old_st_store.preferences and args.old_st_store.preferences.ipAddress)
+  local old_prefs = (args and args.old_st_store and args.old_st_store.preferences) or {}
   local new_ip = get_esp_ip(device)
-  if new_ip and new_ip ~= old_ip then
+  if new_ip and (new_ip ~= trim(old_prefs.ipAddress) or get_api_token(device) ~= trim(old_prefs.apiToken)) then
     device:set_field("hub_subscribed", false)
     device:set_field("consec_net_fails", 0)
-    log.info("IP do ESP32 atualizado para " .. new_ip .. " — sincronizando...")
+    log.info("Preferencias do ESP32 atualizadas (" .. new_ip .. ") — sincronizando...")
     subscribe_and_sync(driver, device)
   end
 end
