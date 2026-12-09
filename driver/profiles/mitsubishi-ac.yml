@@ -30,3 +30,11 @@ preferences:
     definition:
       stringType: text
       default: ""
+  - name: apiToken
+    title: "Token da API"
+    description: "Mesmo valor de API_TOKEN no secrets.h do firmware"
+    required: false
+    preferenceType: string
+    definition:
+      stringType: password
+      default: ""

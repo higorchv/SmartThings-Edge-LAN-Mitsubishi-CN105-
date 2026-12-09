@@ -36,12 +36,17 @@
 #endif
 
 // ============================================================================
-// 1. CONFIGURACAO (PREENCHA SUA REDE WI-FI 2.4 GHz)
+// 1. CONFIGURACAO (CREDENCIAIS EM secrets.h, IGNORADO PELO GIT)
 // ============================================================================
-#define FW_VERSION   "4.0.9-lan"
-#define WIFI_SSID    "SEU_WIFI_24GHZ"
-#define WIFI_PASS    "SUA_SENHA_WIFI"
+#define FW_VERSION   "4.1.0-lan"
 #define DEBUG_LOGS   false
+
+#if !__has_include("secrets.h")
+  #error "Copie secrets.example.h para secrets.h e preencha WIFI_SSID, WIFI_PASS, OTA_PASS e API_TOKEN."
+#endif
+#include "secrets.h"
+static_assert(sizeof(OTA_PASS) > 1,  "Defina OTA_PASS em secrets.h (protege /update e /reboot).");
+static_assert(sizeof(API_TOKEN) > 1, "Defina API_TOKEN em secrets.h (protege /cmd e /subscribe).");
 
 #define LOG_WARN(fmt, ...)  Serial.printf("[WARN ] " fmt "\n", ##__VA_ARGS__)
 #define LOG_INFO(fmt, ...)  Serial.printf("[INFO ] " fmt "\n", ##__VA_ARGS__)
@@ -1028,6 +1033,19 @@ static void handleHttpNotFound() {
   sendHttpResp(404, "text/plain", "Not Found");
 }
 
+// Header (e nao query string) p/ o token nao aparecer em logs de URL
+static bool checkApiToken() {
+  if (server.header("X-Api-Token") == API_TOKEN) return true;
+  sendHttpResp(401, "application/json", "{\"error\":\"invalid token\"}");
+  return false;
+}
+
+static bool checkOtaAuth() {
+  if (server.authenticate(OTA_USER, OTA_PASS)) return true;
+  server.requestAuthentication();
+  return false;
+}
+
 static void handleHttpState() {
   markNetAlive();
   char json[Config::JSON_BUF_SIZE];
@@ -1037,6 +1055,7 @@ static void handleHttpState() {
 
 static void handleHttpSubscribe() {
   markNetAlive();
+  if (!checkApiToken()) return;
   if (!server.hasArg("ip") || !server.hasArg("port")) {
     sendHttpResp(400, "application/json", "{\"error\":\"missing ip or port\"}");
     return;
@@ -1056,6 +1075,7 @@ static void handleHttpSubscribe() {
 
 static void handleHttpCmd() {
   markNetAlive();
+  if (!checkApiToken()) return;
   if (!isCn105Linked() || !isStateSynced()) {
     sendHttpResp(503, "application/json", "{\"error\":\"cn105 syncing\"}");
     return;
@@ -1159,6 +1179,7 @@ static void handleHttpCmd() {
 
 static void handleHttpReboot() {
   markNetAlive();
+  if (!checkOtaAuth()) return;
   if (g_otaInProgress || g_pendingReboot) {
     sendHttpResp(409, "application/json", "{\"error\":\"busy\"}");
     return;
@@ -1170,6 +1191,7 @@ static void handleHttpReboot() {
 
 static void handleOtaPage() {
   markNetAlive();
+  if (!checkOtaAuth()) return;
   char html[768];
   snprintf(
       html, sizeof(html),
@@ -1196,6 +1218,12 @@ static void handleOtaUpload() {
   g_otaLastActivityMs = millis();
 
   if (up.status == UPLOAD_FILE_START) {
+    // Checar aqui, nao em handleOtaDone: o upload roda antes dele e Update.end(true)
+    // ja marca a imagem como bootavel. Sem auth, g_otaInProgress fica false e o resto e ignorado.
+    if (!server.authenticate(OTA_USER, OTA_PASS)) {
+      LOG_WARN("OTA recusada: credenciais invalidas.");
+      return;
+    }
     g_otaSucceeded  = false;
     g_otaInProgress = true;
     LOG_WARN("OTA iniciada: %s", up.filename.c_str());
@@ -1228,6 +1256,7 @@ static void handleOtaUpload() {
 }
 
 static void handleOtaDone() {
+  if (!checkOtaAuth()) return;
   bool ok = g_otaSucceeded && !Update.hasError();
   g_otaSucceeded = false;
   if (!ok) resumeCn105AfterOtaAbort();
@@ -1566,11 +1595,12 @@ void setup() {
     enterWifiBackoff(millis());
   }
 
+  // Sem rotas GET em /cmd e /subscribe: um simples <img src> numa pagina web as acionaria
+  static const char *kCollectHeaders[] = {"X-Api-Token"};
+  server.collectHeaders(kCollectHeaders, 1);
   server.on("/state",     HTTP_GET,  handleHttpState);
   server.on("/cmd",       HTTP_POST, handleHttpCmd);
-  server.on("/cmd",       HTTP_GET,  handleHttpCmd);
   server.on("/subscribe", HTTP_POST, handleHttpSubscribe);
-  server.on("/subscribe", HTTP_GET,  handleHttpSubscribe);
   server.on("/update",    HTTP_GET,  handleOtaPage);
   server.on("/update",    HTTP_POST, handleOtaDone, handleOtaUpload);
   server.on("/reboot",    HTTP_POST, handleHttpReboot);
